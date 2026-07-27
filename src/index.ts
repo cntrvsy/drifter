@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { CloudflareBindings, FREE_TIER_LIMITS } from './types';
+import { CloudflareBindings, PAID_PLAN_LIMITS } from './types';
 import { fetchUsageReport } from './cloudflare';
 import { sendDiscordReport } from './discord';
 
@@ -27,12 +27,12 @@ export default {
     ctx.waitUntil(
       (async () => {
         try {
-          // 1. Check for Emergency Kill Switch (Last 24h)
+          // 1. Check for Emergency Kill Switch against Paid Plan Included Allowances
           const dailyReport = await fetchUsageReport(env, 1);
-          const isOverLimit = 
-            dailyReport.workers.requests >= FREE_TIER_LIMITS.workers.requests ||
-            dailyReport.kv.reads >= FREE_TIER_LIMITS.kv.reads ||
-            (dailyReport.d1 && dailyReport.d1.rowsRead >= FREE_TIER_LIMITS.d1.rowsRead);
+          const isOverLimit =
+            dailyReport.workers.requests >= PAID_PLAN_LIMITS.workers.requests ||
+            dailyReport.kv.reads >= PAID_PLAN_LIMITS.kv.reads ||
+            (dailyReport.d1 && dailyReport.d1.rowsRead >= PAID_PLAN_LIMITS.d1.rowsRead);
 
           if (isOverLimit) {
             await env.DRIFTER_CONTROL.put('DISABLED', 'true');
