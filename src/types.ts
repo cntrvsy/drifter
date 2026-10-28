@@ -7,13 +7,16 @@ export interface UsageReport {
     reads: number;
     writes: number;
   };
-  d1?: {
+  d1: {
     rowsRead: number;
     rowsWritten: number;
   };
-  r2?: {
-    classA: number; // Writes, deletes
-    classB: number; // Reads
+  r2: {
+    classA: number; // Writes, lists, puts
+    classB: number; // Reads, gets, heads
+  };
+  durableObjects: {
+    requests: number;
   };
   startDate: string;
   endDate: string;
@@ -23,6 +26,7 @@ export interface CloudflareBindings {
   CLOUDFLARE_API_TOKEN: string;
   CLOUDFLARE_ACCOUNT_ID: string;
   DISCORD_WEBHOOK_URL: string;
+  DRIFTER_ADMIN_SECRET?: string;
   DRIFTER_CONTROL: KVNamespace;
 }
 
@@ -39,6 +43,13 @@ export const FREE_TIER_LIMITS = {
     rowsRead: 833_333,
     rowsWritten: 50_000,
   },
+  r2: {
+    classA: 30_000,  // 1M free monthly / 30 days
+    classB: 300_000, // 10M free monthly / 30 days
+  },
+  durableObjects: {
+    requests: 30_000, // ~1M included monthly / 30 days
+  },
 };
 
 // Cloudflare Workers $5/mo Paid Plan Included Daily Allowances
@@ -54,6 +65,13 @@ export const PAID_PLAN_LIMITS = {
   d1: {
     rowsRead: 800_000, // ~25M included monthly / 30 days
     rowsWritten: 1_500_000, // ~50M included monthly / 30 days
+  },
+  r2: {
+    classA: 30_000, // 1M free monthly / 30 days
+    classB: 300_000, // 10M free monthly / 30 days
+  },
+  durableObjects: {
+    requests: 30_000, // ~1M included monthly / 30 days
   },
 };
 

@@ -9,8 +9,14 @@ app.get('/', (c) => {
   return c.text('Drifter is active. Monitoring Cloudflare usage.');
 });
 
-// Manual trigger for testing
+// Manual trigger for testing (requires Authorization: Bearer <DRIFTER_ADMIN_SECRET or CLOUDFLARE_API_TOKEN>)
 app.get('/test-report', async (c) => {
+  const authHeader = c.req.header('Authorization');
+  const expectedSecret = c.env.DRIFTER_ADMIN_SECRET || c.env.CLOUDFLARE_API_TOKEN;
+  if (expectedSecret && authHeader !== `Bearer ${expectedSecret}`) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+
   try {
     const report = await fetchUsageReport(c.env);
     await sendDiscordReport(c.env.DISCORD_WEBHOOK_URL, report);
@@ -32,12 +38,22 @@ export default {
           const isOverLimit =
             dailyReport.workers.requests >= PAID_PLAN_LIMITS.workers.requests ||
             dailyReport.kv.reads >= PAID_PLAN_LIMITS.kv.reads ||
-            (dailyReport.d1 && dailyReport.d1.rowsRead >= PAID_PLAN_LIMITS.d1.rowsRead);
+            dailyReport.kv.writes >= PAID_PLAN_LIMITS.kv.writes ||
+            dailyReport.d1.rowsRead >= PAID_PLAN_LIMITS.d1.rowsRead ||
+            dailyReport.d1.rowsWritten >= PAID_PLAN_LIMITS.d1.rowsWritten ||
+            dailyReport.r2.classA >= PAID_PLAN_LIMITS.r2.classA ||
+            dailyReport.r2.classB >= PAID_PLAN_LIMITS.r2.classB ||
+            dailyReport.durableObjects.requests >= PAID_PLAN_LIMITS.durableObjects.requests;
 
           if (isOverLimit) {
-            await env.DRIFTER_CONTROL.put('DISABLED', 'true');
-            await sendDiscordReport(env.DISCORD_WEBHOOK_URL, dailyReport, true);
-            console.error('CRITICAL: Usage limit exceeded. Kill switch engaged.');
+            const alreadyDisabled = (await env.DRIFTER_CONTROL.get('DISABLED')) === 'true';
+            if (!alreadyDisabled) {
+              await env.DRIFTER_CONTROL.put('DISABLED', 'true');
+              await sendDiscordReport(env.DISCORD_WEBHOOK_URL, dailyReport, true);
+              console.error('CRITICAL: Usage limit exceeded. Kill switch engaged.');
+            } else {
+              console.warn('Kill switch already engaged; skipping duplicate KV write & Discord alert.');
+            }
             return;
           }
 

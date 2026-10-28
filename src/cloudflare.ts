@@ -1,6 +1,13 @@
 import { CloudflareBindings, UsageReport } from './types';
 import { USAGE_QUERY } from './queries';
 
+const R2_CLASS_B_ACTIONS = new Set([
+  'GetObject',
+  'HeadObject',
+  'HeadBucket',
+  'UsageSummary',
+]);
+
 export async function fetchUsageReport(env: CloudflareBindings, days: number = 7): Promise<UsageReport> {
   const endDate = new Date();
   const startDate = new Date();
@@ -39,8 +46,8 @@ export async function fetchUsageReport(env: CloudflareBindings, days: number = 7
 
   const data = result.data.viewer.accounts[0];
 
-  const workers = data.workers[0] || { sum: { requests: 0 }, quantiles: { cpuTimeP50: 0 } };
-  
+  const workers = data.workers?.[0] || { sum: { requests: 0 }, quantiles: { cpuTimeP50: 0 } };
+
   // KV Breakdown logic
   let kvReads = 0;
   let kvWrites = 0;
@@ -53,7 +60,25 @@ export async function fetchUsageReport(env: CloudflareBindings, days: number = 7
     });
   }
 
-  const d1 = data.d1[0]?.sum || { rowsRead: 0, rowsWritten: 0 };
+  const d1 = data.d1?.[0]?.sum || { rowsRead: 0, rowsWritten: 0 };
+
+  // R2 Class A vs Class B Breakdown
+  let r2ClassA = 0;
+  let r2ClassB = 0;
+  if (data.r2) {
+    data.r2.forEach((group: any) => {
+      const action = group.dimensions?.actionType || '';
+      const count = group.sum?.requests || 0;
+      if (R2_CLASS_B_ACTIONS.has(action)) {
+        r2ClassB += count;
+      } else if (action !== 'DeleteObject' && action !== 'AbortMultipartUpload') {
+        // DeleteObject and AbortMultipartUpload are free in R2; all other mutations/lists are Class A
+        r2ClassA += count;
+      }
+    });
+  }
+
+  const doRequests = data.durableObjects?.[0]?.sum?.requests || 0;
 
   return {
     workers: {
@@ -67,6 +92,13 @@ export async function fetchUsageReport(env: CloudflareBindings, days: number = 7
     d1: {
       rowsRead: d1.rowsRead,
       rowsWritten: d1.rowsWritten,
+    },
+    r2: {
+      classA: r2ClassA,
+      classB: r2ClassB,
+    },
+    durableObjects: {
+      requests: doRequests,
     },
     startDate: startDate.toLocaleDateString(),
     endDate: endDate.toLocaleDateString(),

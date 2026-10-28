@@ -33,6 +33,25 @@ export const USAGE_QUERY = `
             rowsWritten
           }
         }
+        r2: r2OperationsAdaptiveGroups(
+          limit: 50
+          filter: { datetime_geq: $start, datetime_leq: $end }
+        ) {
+          sum {
+            requests
+          }
+          dimensions {
+            actionType
+          }
+        }
+        durableObjects: durableObjectsInvocationsAdaptiveGroups(
+          limit: 1
+          filter: { datetime_geq: $start, datetime_leq: $end }
+        ) {
+          sum {
+            requests
+          }
+        }
       }
     }
   }

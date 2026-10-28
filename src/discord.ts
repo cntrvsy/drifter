@@ -20,12 +20,22 @@ export async function sendDiscordReport(webhookUrl: string, report: UsageReport,
       },
       {
         name: '🗄️ D1 Database',
-        value: `**Reads:** ${report.d1?.rowsRead.toLocaleString()}\n**Writes:** ${report.d1?.rowsWritten.toLocaleString()}`,
+        value: `**Reads:** ${report.d1.rowsRead.toLocaleString()}\n**Writes:** ${report.d1.rowsWritten.toLocaleString()}`,
+        inline: true,
+      },
+      {
+        name: '🪣 R2 Storage',
+        value: `**Class A (Write/List):** ${report.r2.classA.toLocaleString()}\n**Class B (Read):** ${report.r2.classB.toLocaleString()}`,
+        inline: true,
+      },
+      {
+        name: '🧱 Durable Objects',
+        value: `**Requests:** ${report.durableObjects.requests.toLocaleString()}`,
         inline: true,
       },
     ],
     footer: {
-      text: 'Stay driftin\' within the free tier.',
+      text: 'Stay driftin\' within the included plan allowances.',
     },
     timestamp: new Date().toISOString(),
   };
