@@ -2,10 +2,21 @@ name = "drifter"
 main = "src/index.ts"
 compatibility_date = "2026-05-04"
 
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+
+[observability.traces]
+enabled = true
+head_sampling_rate = 0.05
+
 [triggers]
 crons = [
-  "0 9 * * 1", # Weekly Report: Monday at 9:00 AM
-  "0 * * * *"   # Kill Switch Check: Every hour
+  "0 9 * * 1",   # Weekly Report: Monday at 9:00 AM UTC
+  "*/5 * * * *"  # Watchdog & Burst Check: Every 5 minutes
 ]
 
 [[kv_namespaces]]
@@ -14,3 +25,15 @@ id = "YOUR_KV_NAMESPACE_ID"
 
 [vars]
 CLOUDFLARE_ACCOUNT_ID = "YOUR_CLOUDFLARE_ACCOUNT_ID"
+PLAN_TIER = "paid"
+BILLING_CYCLE_DAY = "1"
+DRY_RUN = "true"
+DRIFTER_SCRIPT_NAME = "drifter"
+PROTECTED_SCRIPTS = "drifter"
+CONTROL_PLANE_ACTIONS = "observability,schedules,kv"
+MAX_MONTHLY_OVERAGE_USD = "10"
+TAIL_ERROR_THRESHOLD = "25"
+# Optional WAF Custom Rule Kill Switch (requires Zone WAF: Edit token permission):
+# WAF_ZONE_ID = ""
+# WAF_RULESET_ID = ""
+# WAF_RULE_ID = ""

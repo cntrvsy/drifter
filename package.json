@@ -1,10 +1,13 @@
 {
   "name": "drifter",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy --minify",
-    "cf-typegen": "wrangler types --env-interface CloudflareBindings"
+    "cf-typegen": "wrangler types",
+    "build:check": "wrangler deploy --dry-run --outdir /tmp/drifter-dist",
+    "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
     "hono": "^4.12.16"
