@@ -57,6 +57,7 @@ export interface QueuesGraphQLData {
 export interface QueuesBacklogGraphQLData {
   queuesBacklog?: Array<{
     dimensions?: {
+      queueId?: string | null;
       queueID?: string | null;
     };
     avg?: {
@@ -196,10 +197,10 @@ export function parseUsageReport(
 
   const queuesBillableOperations = queuesData?.queues?.[0]?.sum?.billableOperations ?? 0;
 
-  // Queues backlog aggregated by queueID
+  // Queues backlog aggregated by queueId
   const backlogMap = new Map<string, QueueBacklogMetric>();
   for (const row of queuesBacklogData?.queuesBacklog ?? []) {
-    const queueId = row.dimensions?.queueID?.trim() || 'unknown';
+    const queueId = (row.dimensions?.queueId ?? row.dimensions?.queueID)?.trim() || 'unknown';
     const avgMessages = Math.round(row.avg?.messages ?? 0);
     const avgBytes = Math.round(row.avg?.bytes ?? 0);
     const existing = backlogMap.get(queueId);

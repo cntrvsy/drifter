@@ -154,8 +154,8 @@ test('parseUsageReport classifies KV list as writes, R2 free ops, DO activeTime,
     [],
     {
       queuesBacklog: [
-        { dimensions: { queueID: 'q-crawl' }, avg: { messages: 1200, bytes: 2_000_000 } },
-        { dimensions: { queueID: 'q-email' }, avg: { messages: 50, bytes: 10_000 } },
+        { dimensions: { queueId: 'q-crawl' }, avg: { messages: 1200, bytes: 2_000_000 } },
+        { dimensions: { queueId: 'q-email' }, avg: { messages: 50, bytes: 10_000 } },
       ],
     }
   );
@@ -249,7 +249,7 @@ test('evaluator: D1 800k paid rowsRead does NOT breach, Queue backlog & retry lo
     new Date('2026-12-02T00:00:00Z'),
     [],
     {
-      queuesBacklog: [{ dimensions: { queueID: 'q-stuck' }, avg: { messages: 15_000, bytes: 1000 } }],
+      queuesBacklog: [{ dimensions: { queueId: 'q-stuck' }, avg: { messages: 15_000, bytes: 1000 } }],
     }
   );
   const dailyBreaches = evaluateDailyUsage(backlogDaily, config);

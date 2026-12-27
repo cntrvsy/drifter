@@ -132,12 +132,12 @@ export const QUEUES_BACKLOG_QUERY = `
   query GetQueuesBacklog($accountTag: String!, $start: Time!, $end: Time!) {
     viewer {
       accounts(filter: { accountTag: $accountTag }) {
-        queuesBacklog: queuesBacklogAdaptiveGroups(
+        queuesBacklog: queueBacklogAdaptiveGroups(
           limit: 50
           filter: { datetime_geq: $start, datetime_leq: $end }
         ) {
           dimensions {
-            queueID
+            queueId
           }
           avg {
             messages
