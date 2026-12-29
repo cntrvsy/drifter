@@ -714,3 +714,164 @@ test('auth & /admin UI: login sets HttpOnly cookie, dashboard renders HTML, unau
   assert.equal(logoutRes.status, 302);
   assert.match(logoutRes.headers.get('Set-Cookie') ?? '', /Max-Age=0/);
 });
+
+test('fetchUsageReport retries transient D1 INTERNAL_SERVER_ERROR and degrades persistent partial errors to warnings', async () => {
+  const env = makeEnv();
+  let coreAttempts = 0;
+
+  const recoverOnRetryFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+    if (body.query?.includes('GetCoreUsage')) {
+      coreAttempts++;
+      if (coreAttempts === 1) {
+        return Response.json({
+          data: {
+            viewer: {
+              accounts: [{ workers: [], kv: [], d1: null, r2: [], durableObjects: [] }],
+            },
+          },
+          errors: [
+            {
+              message: 'Internal server error',
+              path: ['GetCoreUsage', 'viewer', 'accounts', '0', 'd1'],
+              extensions: { code: 'INTERNAL_SERVER_ERROR' },
+            },
+          ],
+        });
+      }
+      return Response.json({
+        data: {
+          viewer: {
+            accounts: [
+              {
+                workers: [],
+                kv: [],
+                d1: [{ sum: { rowsRead: 42, rowsWritten: 3 } }],
+                r2: [],
+                durableObjects: [],
+              },
+            ],
+          },
+        },
+      });
+    }
+    return Response.json({
+      data: { viewer: { accounts: [{}] } },
+    });
+  };
+
+  const recovered = await fetchUsageReport(
+    env,
+    new Date('2026-12-28T00:00:00Z'),
+    new Date('2026-12-29T00:00:00Z'),
+    recoverOnRetryFetch
+  );
+  assert.equal(coreAttempts, 2);
+  assert.equal(recovered.d1.rowsRead, 42);
+  assert.equal(recovered.warnings.length, 0);
+
+  // Now simulate persistent D1 INTERNAL_SERVER_ERROR while workers & kv succeed
+  const persistentPartialFetch: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? '{}')) as { query?: string };
+    if (body.query?.includes('GetCoreUsage')) {
+      return Response.json({
+        data: {
+          viewer: {
+            accounts: [
+              {
+                workers: [
+                  {
+                    dimensions: { scriptName: 'api' },
+                    sum: { requests: 500, errors: 0, subrequests: 10 },
+                    quantiles: { cpuTimeP50: 1000, cpuTimeP99: 2000 },
+                  },
+                ],
+                kv: [{ dimensions: { actionType: 'read' }, sum: { requests: 25 } }],
+                d1: null,
+                r2: [],
+                durableObjects: [],
+              },
+            ],
+          },
+        },
+        errors: [
+          {
+            message: 'Internal server error',
+            path: ['GetCoreUsage', 'viewer', 'accounts', '0', 'd1'],
+            extensions: { code: 'INTERNAL_SERVER_ERROR' },
+          },
+        ],
+      });
+    }
+    return Response.json({
+      data: { viewer: { accounts: [{}] } },
+    });
+  };
+
+  const degraded = await fetchUsageReport(
+    env,
+    new Date('2026-12-28T00:00:00Z'),
+    new Date('2026-12-29T00:00:00Z'),
+    persistentPartialFetch
+  );
+  assert.equal(degraded.workers.requests, 500);
+  assert.equal(degraded.kv.reads, 25);
+  assert.equal(degraded.d1.rowsRead, 0);
+  assert.equal(degraded.warnings.length, 1);
+  assert.match(degraded.warnings[0], /Partial GraphQL field error/);
+});
+
+test('watchdog alerts immediately on 401 auth error, but waits for 3 consecutive transient 503 failures', async () => {
+  // 1) 401 alerts immediately on failure #1
+  const { kv: kv401 } = createMockKV();
+  const env401 = makeEnv({ DRIFTER_CONTROL: kv401 });
+  let alerts401 = 0;
+  await runWatchdog(env401, {
+    now: new Date('2026-12-29T13:00:00Z'),
+    fetchFn: async (input) => {
+      if (String(input).includes('discord.com')) {
+        alerts401++;
+        return new Response(null, { status: 204 });
+      }
+      return new Response('Unauthorized', { status: 401 });
+    },
+  });
+  assert.equal(alerts401, 1);
+
+  // 2) Transient 503 suppresses Discord alert on runs 1 & 2, alerts on run 3, resets on recovery
+  const { kv, store } = createMockKV();
+  const env = makeEnv({ DRIFTER_CONTROL: kv, DRY_RUN: 'true' });
+  const discordMessages: string[] = [];
+  let shouldFail503 = true;
+
+  const mockFetch: typeof fetch = async (input) => {
+    const url = String(input);
+    if (url.includes('discord.com')) {
+      discordMessages.push(url);
+      return new Response(null, { status: 204 });
+    }
+    if (shouldFail503) {
+      return new Response('Service Unavailable', { status: 503 });
+    }
+    if (url.endsWith('/workers/scripts')) {
+      return Response.json({ success: true, result: [] });
+    }
+    return Response.json({
+      data: { viewer: { accounts: [{ workers: [], kv: [], d1: [], r2: [], durableObjects: [] }] } },
+    });
+  };
+
+  await runWatchdog(env, { now: new Date('2026-12-29T13:00:00Z'), fetchFn: mockFetch });
+  assert.equal(discordMessages.length, 0);
+  await runWatchdog(env, { now: new Date('2026-12-29T13:05:00Z'), fetchFn: mockFetch });
+  assert.equal(discordMessages.length, 0);
+  await runWatchdog(env, { now: new Date('2026-12-29T13:10:00Z'), fetchFn: mockFetch });
+  assert.equal(discordMessages.length, 1);
+  assert.equal(JSON.parse(store.get(STATE_KEY) ?? '{}').consecutiveFailures, 3);
+
+  // Recovery resets consecutiveFailures to 0
+  shouldFail503 = false;
+  const okSummary = await runWatchdog(env, { now: new Date('2026-12-29T13:15:00Z'), fetchFn: mockFetch });
+  assert.equal(okSummary.status, 'ok');
+  assert.equal(JSON.parse(store.get(STATE_KEY) ?? '{}').consecutiveFailures, 0);
+});

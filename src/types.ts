@@ -239,6 +239,7 @@ export interface WatchdogState {
   trippedScripts: string[];
   dryRunCooldowns: Record<string, string>;
   wafEnabled: boolean;
+  consecutiveFailures: number;
 }
 
 export const PAID_MONTHLY_LIMITS = {

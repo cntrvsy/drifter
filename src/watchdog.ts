@@ -31,6 +31,11 @@ import {
 export const STATE_KEY = 'drifter:state';
 export const GLOBAL_DISABLED_KEY = 'DISABLED';
 export const DRY_RUN_COOLDOWN_MS = 60 * 60 * 1000; // 60 minutes
+export const TRANSIENT_FAILURE_ALERT_THRESHOLD = 3; // 3 consecutive 5-min runs (15m)
+
+function isImmediateAlertError(errorMessage: string): boolean {
+  return /HTTP (401|403)\b|No account data found|not configured|permission/i.test(errorMessage);
+}
 
 export interface WatchdogRunOptions {
   dryRunOverride?: boolean;
@@ -67,6 +72,7 @@ function defaultState(cycleKey: string): WatchdogState {
     trippedScripts: [],
     dryRunCooldowns: {},
     wafEnabled: false,
+    consecutiveFailures: 0,
   };
 }
 
@@ -111,6 +117,10 @@ export async function loadWatchdogState(
       trippedScripts: Array.isArray(parsed.trippedScripts) ? parsed.trippedScripts : [],
       dryRunCooldowns,
       wafEnabled: Boolean(parsed.wafEnabled),
+      consecutiveFailures:
+        typeof parsed.consecutiveFailures === 'number' && parsed.consecutiveFailures >= 0
+          ? Math.trunc(parsed.consecutiveFailures)
+          : 0,
     };
   } catch {
     return defaultState(cycleKey);
@@ -406,6 +416,10 @@ export async function runWatchdog(
     state.lastRunAt = now.toISOString();
     state.lastStatus = 'ok';
     state.lastError = null;
+    if (state.consecutiveFailures > 0) {
+      state.consecutiveFailures = 0;
+      stateChanged = true;
+    }
 
     const lastWriteMs = state.lastStateWriteAt ? Date.parse(state.lastStateWriteAt) : 0;
     if (stateChanged || nowMs - lastWriteMs >= 60 * 60 * 1000) {
@@ -430,18 +444,27 @@ export async function runWatchdog(
     return summary;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    state.consecutiveFailures = (state.consecutiveFailures ?? 0) + 1;
     console.error(
       JSON.stringify({
         level: 'error',
         message: 'Drifter watchdog run failed',
+        consecutiveFailures: state.consecutiveFailures,
         error: errorMessage,
       })
     );
 
+    const shouldAlert =
+      isImmediateAlertError(errorMessage) ||
+      state.consecutiveFailures >= TRANSIENT_FAILURE_ALERT_THRESHOLD;
     const lastAlertMs = state.lastErrorAlertAt ? Date.parse(state.lastErrorAlertAt) : 0;
-    if (nowMs - lastAlertMs >= 60 * 60 * 1000) {
+    if (shouldAlert && nowMs - lastAlertMs >= 60 * 60 * 1000) {
       try {
-        await sendWatchdogFailureAlert(env.DISCORD_WEBHOOK_URL, errorMessage, fetchFn);
+        const alertText =
+          state.consecutiveFailures > 1
+            ? `[${state.consecutiveFailures} consecutive failures] ${errorMessage}`
+            : errorMessage;
+        await sendWatchdogFailureAlert(env.DISCORD_WEBHOOK_URL, alertText, fetchFn);
         state.lastErrorAlertAt = now.toISOString();
       } catch (discordErr) {
         console.error(

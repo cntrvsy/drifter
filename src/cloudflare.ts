@@ -264,49 +264,128 @@ export function parseUsageReport(
   };
 }
 
+interface GraphQLErrorItem {
+  message?: string;
+  path?: Array<string | number> | null;
+  extensions?: {
+    code?: string;
+    [key: string]: unknown;
+  };
+}
+
+interface RunGraphQLOptions {
+  allowPartialData?: boolean;
+  maxRetries?: number;
+  retryDelayMs?: number;
+}
+
+function isTransientHttpStatus(status: number): boolean {
+  return status === 429 || status === 500 || status === 502 || status === 503 || status === 504;
+}
+
+function isTransientGraphQLErrors(errors: GraphQLErrorItem[]): boolean {
+  return (
+    errors.length > 0 &&
+    errors.every(
+      (err) =>
+        err.extensions?.code === 'INTERNAL_SERVER_ERROR' ||
+        /internal server error|timeout|temporarily unavailable|rate limit/i.test(err.message ?? '')
+    )
+  );
+}
+
+function sleep(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function runGraphQLQuery<T>(
   env: Pick<DrifterEnv, 'CLOUDFLARE_ACCOUNT_ID' | 'CLOUDFLARE_API_TOKEN'>,
   query: string,
   startDate: Date,
   endDate: Date,
-  fetchFn: FetchFn = fetch
-): Promise<T> {
-  const response = await fetchFn('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
-    },
-    body: JSON.stringify({
-      query,
-      variables: {
-        accountTag: env.CLOUDFLARE_ACCOUNT_ID,
-        start: startDate.toISOString(),
-        end: endDate.toISOString(),
-      },
-    }),
-  });
+  fetchFn: FetchFn = fetch,
+  options: RunGraphQLOptions = {}
+): Promise<{ data: T; partialWarnings: string[] }> {
+  const maxRetries = options.maxRetries ?? 1;
+  const retryDelayMs = options.retryDelayMs ?? 250;
 
-  if (!response.ok) {
-    const errorBody = await response.text();
-    throw new Error(`Cloudflare GraphQL HTTP ${response.status}: ${errorBody}`);
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    let response: Response;
+    try {
+      response = await fetchFn('https://api.cloudflare.com/client/v4/graphql', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${env.CLOUDFLARE_API_TOKEN}`,
+        },
+        body: JSON.stringify({
+          query,
+          variables: {
+            accountTag: env.CLOUDFLARE_ACCOUNT_ID,
+            start: startDate.toISOString(),
+            end: endDate.toISOString(),
+          },
+        }),
+      });
+    } catch (networkErr) {
+      if (attempt < maxRetries) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw networkErr;
+    }
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      if (attempt < maxRetries && isTransientHttpStatus(response.status)) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+      throw new Error(`Cloudflare GraphQL HTTP ${response.status}: ${errorBody}`);
+    }
+
+    const result = (await response.json()) as {
+      errors?: GraphQLErrorItem[] | null;
+      data?: { viewer?: { accounts?: T[] } } | null;
+    };
+
+    const errors = Array.isArray(result.errors) ? result.errors : [];
+    const accountData = result.data?.viewer?.accounts?.[0];
+
+    if (errors.length > 0) {
+      if (attempt < maxRetries && isTransientGraphQLErrors(errors)) {
+        await sleep(retryDelayMs);
+        continue;
+      }
+
+      const hasUsablePartialFields =
+        options.allowPartialData === true &&
+        accountData !== undefined &&
+        accountData !== null &&
+        Object.values(accountData as Record<string, unknown>).some(
+          (val) => val !== null && val !== undefined
+        );
+
+      if (hasUsablePartialFields) {
+        const partialWarnings = errors.map((err) => {
+          const fieldPath = Array.isArray(err.path) ? err.path.join('.') : 'graphql';
+          return `Partial GraphQL field error (${fieldPath}): ${err.message ?? 'Unknown error'}`;
+        });
+        return { data: accountData as T, partialWarnings };
+      }
+
+      throw new Error(`Cloudflare GraphQL Error: ${JSON.stringify(errors)}`);
+    }
+
+    if (!accountData) {
+      throw new Error('No account data found. Check CLOUDFLARE_ACCOUNT_ID and API Token permissions.');
+    }
+
+    return { data: accountData, partialWarnings: [] };
   }
 
-  const result = (await response.json()) as {
-    errors?: Array<{ message?: string }>;
-    data?: { viewer?: { accounts?: T[] } };
-  };
-
-  if (result.errors && result.errors.length > 0) {
-    throw new Error(`Cloudflare GraphQL Error: ${JSON.stringify(result.errors)}`);
-  }
-
-  const accountData = result.data?.viewer?.accounts?.[0];
-  if (!accountData) {
-    throw new Error('No account data found. Check CLOUDFLARE_ACCOUNT_ID and API Token permissions.');
-  }
-
-  return accountData;
+  throw new Error('Cloudflare GraphQL query exhausted retries.');
 }
 
 export async function fetchUsageReport(
@@ -318,7 +397,9 @@ export async function fetchUsageReport(
   const warnings: string[] = [];
 
   const [coreResult, doResult, queuesResult, backlogResult] = await Promise.allSettled([
-    runGraphQLQuery<CoreGraphQLData>(env, CORE_USAGE_QUERY, startDate, endDate, fetchFn),
+    runGraphQLQuery<CoreGraphQLData>(env, CORE_USAGE_QUERY, startDate, endDate, fetchFn, {
+      allowPartialData: true,
+    }),
     runGraphQLQuery<DoPeriodicGraphQLData>(env, DO_PERIODIC_QUERY, startDate, endDate, fetchFn),
     runGraphQLQuery<QueuesGraphQLData>(env, QUEUES_QUERY, startDate, endDate, fetchFn),
     runGraphQLQuery<QueuesBacklogGraphQLData>(
@@ -334,29 +415,31 @@ export async function fetchUsageReport(
     throw coreResult.reason;
   }
 
+  warnings.push(...coreResult.value.partialWarnings);
+
   let doPeriodicData: DoPeriodicGraphQLData | null = null;
   if (doResult.status === 'fulfilled') {
-    doPeriodicData = doResult.value;
+    doPeriodicData = doResult.value.data;
   } else {
     warnings.push(`DO periodic metrics unavailable: ${String(doResult.reason)}`);
   }
 
   let queuesData: QueuesGraphQLData | null = null;
   if (queuesResult.status === 'fulfilled') {
-    queuesData = queuesResult.value;
+    queuesData = queuesResult.value.data;
   } else {
     warnings.push(`Queues metrics unavailable: ${String(queuesResult.reason)}`);
   }
 
   let queuesBacklogData: QueuesBacklogGraphQLData | null = null;
   if (backlogResult.status === 'fulfilled') {
-    queuesBacklogData = backlogResult.value;
+    queuesBacklogData = backlogResult.value.data;
   } else {
     warnings.push(`Queues backlog metrics unavailable: ${String(backlogResult.reason)}`);
   }
 
   return parseUsageReport(
-    coreResult.value,
+    coreResult.value.data,
     doPeriodicData,
     queuesData,
     startDate,
@@ -374,7 +457,7 @@ export async function fetchScriptBurst(
 ): Promise<ScriptMetrics[]> {
   const endDate = now;
   const startDate = new Date(endDate.getTime() - minutes * 60 * 1000);
-  const data = await runGraphQLQuery<Pick<CoreGraphQLData, 'workers'>>(
+  const { data } = await runGraphQLQuery<Pick<CoreGraphQLData, 'workers'>>(
     env,
     SCRIPT_BURST_QUERY,
     startDate,
